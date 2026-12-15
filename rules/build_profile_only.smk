@@ -252,7 +252,7 @@ if PROFILE_ONLY.get("enable", False):
         params:
             renewable=profile_only_renewable,
         input:
-            copernicus=rules.download_copernicus_land_cover.output["tif"],
+            copernicus=rules.retrieve_copernicus_land_cover.output["tif"],
             wdpa=lambda w: (
                 rules.retrieve_wdpa.output["gpkg"]
                 if profile_only_renewable(w)[w.technology]["natura"]
@@ -302,7 +302,9 @@ if PROFILE_ONLY.get("enable", False):
         params:
             snapshots=config_provider("snapshots"),
             drop_leap_day=config_provider("enable", "drop_leap_day"),
-            renewable=profile_only_renewable,
+            technology=lambda w: profile_only_renewable(w)[w.technology],
+            disable_progressbar=config_provider("run", "disable_progressbar"),
+            show_progress=config_provider("atlite", "show_progress"),
         input:
             availability_matrix=resources(
                 "profile_only/availability_matrix_{technology}.nc"
@@ -357,7 +359,7 @@ if PROFILE_ONLY.get("enable", False):
             drop_leap_day=config_provider("enable", "drop_leap_day"),
         input:
             pop_layout=resources("profile_only/population_layout_total.nc"),
-            regions_onshore=resources("profile_only/regions_onshore_country.geojson"),
+            onshore_regions=resources("profile_only/regions_onshore_country.geojson"),
             cutout=lambda w: input_profile_only_cutout(
                 w, config_provider("sector", "heat_demand_cutout")(w)
             ),
@@ -400,7 +402,9 @@ if PROFILE_ONLY.get("enable", False):
         params:
             snapshots=config_provider("snapshots"),
             drop_leap_day=config_provider("enable", "drop_leap_day"),
-            sector=config_provider("sector"),
+            dsm_restriction_time=config_provider(
+                "sector", "residential_heat", "dsm", "restriction_time"
+            ),
         input:
             heat_profile="data/heat_load_profile_BDEW.csv",
             heat_demand=resources("profile_only/daily_heat_demand_total.nc"),
@@ -425,7 +429,7 @@ if PROFILE_ONLY.get("enable", False):
             drop_leap_day=config_provider("enable", "drop_leap_day"),
         input:
             pop_layout=resources("profile_only/population_layout_total.nc"),
-            regions_onshore=resources("profile_only/regions_onshore_country.geojson"),
+            onshore_regions=resources("profile_only/regions_onshore_country.geojson"),
             cutout=lambda w: input_profile_only_cutout(
                 w, config_provider("sector", "heat_demand_cutout")(w)
             ),
@@ -449,7 +453,7 @@ if PROFILE_ONLY.get("enable", False):
             solar_thermal=config_provider("solar_thermal"),
         input:
             pop_layout=resources("profile_only/population_layout_total.nc"),
-            regions_onshore=resources("profile_only/regions_onshore_country.geojson"),
+            onshore_regions=resources("profile_only/regions_onshore_country.geojson"),
             cutout=lambda w: input_profile_only_cutout(
                 w, config_provider("solar_thermal", "cutout")(w)
             ),
@@ -465,7 +469,7 @@ if PROFILE_ONLY.get("enable", False):
 
     rule build_central_heating_temperature_profiles_profile_only:
         message:
-            "Building profile-only central heating temperature profiles for {wildcards.planning_horizons}"
+            "Building profile-only central heating temperature profiles for {wildcards.horizon}"
         params:
             max_forward_temperature_central_heating_baseyear=config_provider(
                 "sector",
@@ -514,26 +518,26 @@ if PROFILE_ONLY.get("enable", False):
             energy_totals_year=config_provider("energy", "energy_totals_year"),
         input:
             temp_air_total=resources("profile_only/temp_air_total.nc"),
-            regions_onshore=resources("profile_only/regions_onshore_country.geojson"),
+            onshore_regions=resources("profile_only/regions_onshore_country.geojson"),
         output:
             central_heating_forward_temperature_profiles=resources(
-                "profile_only/central_heating_forward_temperature_profiles_{planning_horizons}.nc"
+                "profile_only/central_heating_forward_temperature_profiles_{horizon}.nc"
             ),
             central_heating_return_temperature_profiles=resources(
-                "profile_only/central_heating_return_temperature_profiles_{planning_horizons}.nc"
+                "profile_only/central_heating_return_temperature_profiles_{horizon}.nc"
             ),
         resources:
             mem_mb=20000,
         log:
             logs(
-                "build_central_heating_temperature_profiles_profile_only_{planning_horizons}.log"
+                "build_central_heating_temperature_profiles_profile_only_{horizon}.log"
             ),
         script:
             scripts("build_central_heating_temperature_profiles/run.py")
 
     rule build_cop_profiles_profile_only:
         message:
-            "Building profile-only COP profiles for {wildcards.planning_horizons}"
+            "Building profile-only COP profiles for {wildcards.horizon}"
         params:
             heat_pump_sink_T_decentral_heating=config_provider(
                 "sector", "heat_pump_sink_T_individual_heating"
@@ -560,18 +564,18 @@ if PROFILE_ONLY.get("enable", False):
             temp_air=resources("profile_only/temp_air_total.nc"),
             temp_ground=resources("profile_only/temp_soil_total.nc"),
             central_heating_forward_temperature_profiles=resources(
-                "profile_only/central_heating_forward_temperature_profiles_{planning_horizons}.nc"
+                "profile_only/central_heating_forward_temperature_profiles_{horizon}.nc"
             ),
             central_heating_return_temperature_profiles=resources(
-                "profile_only/central_heating_return_temperature_profiles_{planning_horizons}.nc"
+                "profile_only/central_heating_return_temperature_profiles_{horizon}.nc"
             ),
             regions_onshore=resources("profile_only/regions_onshore_country.geojson"),
         output:
-            cop_profiles=resources("profile_only/cop_profiles_{planning_horizons}.nc"),
+            cop_profiles=resources("profile_only/cop_profiles_{horizon}.nc"),
         resources:
             mem_mb=20000,
         log:
-            logs("build_cop_profiles_profile_only_{planning_horizons}.log"),
+            logs("build_cop_profiles_profile_only_{horizon}.log"),
         script:
             scripts("build_cop_profiles/run.py")
 
@@ -600,7 +604,7 @@ if PROFILE_ONLY.get("enable", False):
                 run=config["run"]["name"],
             ),
             expand(
-                resources("profile_only/cop_profiles_{planning_horizons}.nc"),
-                planning_horizons=config["scenario"]["planning_horizons"],
+                resources("profile_only/cop_profiles_{horizon}.nc"),
+                horizon=config["planning_horizons"],
                 run=config["run"]["name"],
             ),

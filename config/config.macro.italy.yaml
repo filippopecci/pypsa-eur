@@ -5,16 +5,13 @@ run:
     enable: true
     file: config/scenarios.macro.weather.yaml
 
-scenario:
-  clusters:
-  - "adm"
-  planning_horizons:
-  - 2025
-  - 2030
-  - 2035
-  - 2040
-  - 2045
-  - 2050
+planning_horizons:
+- 2025
+- 2030
+- 2035
+- 2040
+- 2045
+- 2050
 
 foresight: myopic
 
@@ -24,13 +21,11 @@ clustering:
   mode: administrative
   administrative:
     level: 0
-    "IT": 2
+    countries:
+      "IT": 2
   build_bidding_zones:
     remove_islands: true
     aggregate_to_tyndp: true
-  temporal:
-    resolution_elec: false
-    resolution_sector: false
 
 conventional:
   dynamic_fuel_price: true
