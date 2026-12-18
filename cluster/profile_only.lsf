@@ -35,7 +35,7 @@ export XDG_CACHE_HOME=/work/cmcc/fp01525/.cache
 cd /work/cmcc/fp01525/pypsa-eur
 
 TECHS=(onwind solar solar-hsat offwind-ac offwind-dc offwind-float)
-OUT="resources/pypsa-macro-eu/yr${YEAR}/profile_only"
+OUT="resources/pypsa-macro-eu-nuts0-v2026.11/yr${YEAR}/profile_only"
 TARGETS=("$OUT/shapes_adm1.geojson" "$OUT/powerplants.csv")
 for t in "${TECHS[@]}"; do TARGETS+=("$OUT/profile_${t}.nc"); done
 

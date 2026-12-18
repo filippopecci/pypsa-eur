@@ -1,5 +1,5 @@
 run:
-  prefix: "pypsa-macro-italy"
+  prefix: "pypsa-macro-eu-italy-nuts0-v2026.11"
   name: "all"                       # expands to every scenario in the file below
   scenarios:
     enable: true
@@ -13,7 +13,9 @@ planning_horizons:
 - 2045
 - 2050
 
-foresight: myopic
+# One horizon per snakemake run: cluster/run_all.lsf sets planning_horizons and biomass.year for each period.
+# Overnight composition adds no existing capacities and no brownfield; macro-med adds its own fleet.
+foresight: overnight
 
 countries: ['AL', 'AT', 'BA', 'BE', 'BG', 'CH', 'CZ', 'DE', 'DK', 'EE', 'ES', 'FI', 'FR', 'GB', 'GR', 'HR', 'HU', 'IE', 'IT', 'LT', 'LU', 'LV', 'ME', 'MK', 'NL', 'NO', 'PL', 'PT', 'RO', 'RS', 'SE', 'SI', 'SK', 'XK']
 

@@ -1,5 +1,5 @@
 # Overlay on config.macro.eu.yaml: North African profiles for the same weather-year scenarios.
-# Outputs go to resources/pypsa-macro-eu/<scenario>/profile_only/; the European DAG is unchanged.
+# Outputs go to resources/pypsa-macro-eu-nuts0-v2026.11/<scenario>/profile_only/; the European DAG is unchanged.
 profile_only:
   enable: true
   cutout:

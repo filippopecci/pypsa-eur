@@ -1,32 +1,27 @@
 #!/bin/bash
-# Build ALL pre-optimization networks for every weather-year scenario of ONE
-# model case, in a SINGLE snakemake invocation on one exclusive node. snakemake
-# parallelizes the independent per-year DAGs across the node's cores and respects
-# each rule's declared memory (mem_mb) so it won't oversubscribe RAM. One
-# working-directory lock, no cross-job races (run.shared_resources.policy: false
-# -> disjoint per-year outputs; cutouts + data/ already staged).
+# Build the composed networks (resources/<prefix>/<scenario>/networks/composed_<period>.nc)
+# of ONE model case for its weather-year scenarios, on one exclusive node. foresight:
+# overnight takes one planning horizon, so each period is its own snakemake run; the
+# periods share every upstream file, which is built once in the first run.
 #
 # Submit from a login node:
 #   bsub                                  < cluster/run_all.lsf   # CASE defaults to eu
 #   bsub -J pypsa-eu    -env "CASE=eu"    < cluster/run_all.lsf
 #   bsub -J pypsa-italy -env "CASE=italy" < cluster/run_all.lsf
 #
-# Note that bsub propagates the submitting shell's environment, so an exported
-# CASE would override the default; pass -env explicitly if in doubt.
+# bsub propagates the submitting shell's environment, so an exported CASE would
+# override the default; pass -env explicitly if in doubt.
 #
-# CASE selects config/config.macro.<CASE>.yaml. Everything else -- output prefix,
-# the weather-year scenario list, planning horizons, clusters wildcard -- is read
-# out of that config, so adding a new case only means adding a new config file.
+# CASE selects config/config.macro.<CASE>.yaml; its run.prefix, scenarios file and
+# planning_horizons give the output folder, the weather years and the periods.
 #
 # Optional env overrides:
-#   YEARS="2013 2019"      build only these weather years
-#                          (default: every scenario in the config's scenarios
-#                          file, minus SKIP_YEARS)
-#   SKIP_YEARS="2024 2025" weather years to leave out. Defaults to 2024 and 2025:
-#                          the HDD dataset (and hence heat_totals) only covers
-#                          years up to 2023, so build_population_weighted_energy_totals
-#                          fails for those. Pass SKIP_YEARS="" to attempt them.
-#   DRY_RUN=1              list the targets and run `snakemake -n`, then exit
+#   YEARS="2013 2019"      build only these weather years (default: every scenario
+#                          in the scenarios file, minus SKIP_YEARS)
+#   SKIP_YEARS="2024 2025" weather years to leave out; the default skips 2024 and 2025,
+#                          which the HDD dataset (and hence heat_totals) does not cover
+#   PERIODS="2030 2040"    build only these planning horizons (default: all in the config)
+#   DRY_RUN=1              list the targets and run `snakemake -n` for each period, then exit
 
 #BSUB -J pypsa-build
 #BSUB -q p_macro
@@ -59,8 +54,7 @@ if [[ ! -f "$CONFIG" ]]; then
     exit 2
 fi
 
-# Detect resources actually available on this (exclusive) node, so we don't
-# hardcode core/memory counts.
+# Detect resources actually available on this (exclusive) node.
 CORES=$(nproc)
 MEM_MB=$(free -m | awk '/^Mem:/{print int($2*0.90)}')   # 90% of node RAM
 
@@ -70,22 +64,23 @@ date
 which pixi snakemake || true
 df -h "$TMPDIR" /work/cmcc/fp01525 || true
 
-# --- derive the target list from the config itself ---
-# Targets are the pre-optimization networks: one per planning horizon, plus the
-# base-year brownfield network (add_existing_baseyear constrains the _brownfield
-# wildcard to planning_horizons[0]).
-TARGETS_TXT=$(
+# --- read prefix, scenarios and periods from the config ---
+# Prints "prefix <p>", then one "scenario <name>" and one "period <year>" line each.
+PLAN_TXT=$(
     CONFIG="$CONFIG" \
     YEARS="${YEARS:-}" \
     SKIP_YEARS="${SKIP_YEARS-2024 2025}" \
+    PERIODS="${PERIODS:-}" \
     pixi run python <<'PY'
 import os, re, sys, yaml
 
 cfg_path = os.environ["CONFIG"]
 cfg = yaml.safe_load(open(cfg_path))
 
+if cfg.get("foresight") != "overnight":
+    sys.exit(f"[fatal] {cfg_path} must set foresight: overnight (one period per run)")
+
 run = cfg["run"]
-prefix = run.get("prefix", "")
 scenarios_cfg = run.get("scenarios", {})
 if not scenarios_cfg.get("enable"):
     sys.exit(f"[fatal] run.scenarios.enable is not true in {cfg_path}")
@@ -107,53 +102,78 @@ if wanted:
 else:
     skip = set(os.environ.get("SKIP_YEARS", "").split())
     names = [s for s in scenarios if year_of(s) not in skip]
-
 if not names:
     sys.exit("[fatal] no scenarios selected")
 
-horizons = cfg["scenario"]["planning_horizons"]
-clusters = cfg["scenario"]["clusters"]
-if len(clusters) != 1:
-    sys.exit(f"[fatal] expected exactly one clusters wildcard, got {clusters}")
-c = clusters[0]
+horizons = cfg["planning_horizons"]
+horizons = [int(h) for h in (horizons if isinstance(horizons, list) else [horizons])]
+periods = [int(p) for p in os.environ.get("PERIODS", "").split()] or horizons
+extra = sorted(set(periods) - set(horizons))
+if extra:
+    sys.exit(f"[fatal] PERIODS not in planning_horizons of {cfg_path}: {extra}")
 
-print(f"[info] case prefix={prefix}  scenarios={len(names)}  horizons={horizons}",
-      file=sys.stderr)
+print(f"prefix {run.get('prefix', '')}")
 for n in names:
-    stem = f"resources/{prefix}/{n}/networks/base_s_{c}__"
-    print(f"{stem}_{horizons[0]}_brownfield.nc")
-    for h in horizons:
-        print(f"{stem}_{h}.nc")
+    print(f"scenario {n}")
+for p in periods:
+    print(f"period {p}")
 PY
-) || { echo "[fatal] target generation failed"; exit 2; }
+) || { echo "[fatal] reading $CONFIG failed"; exit 2; }
 
-mapfile -t TARGETS < <(grep '^resources/' <<<"$TARGETS_TXT")
-if [[ ${#TARGETS[@]} -eq 0 ]]; then
-    echo "[fatal] no targets produced"
+PREFIX=$(awk '$1=="prefix"{print $2}' <<<"$PLAN_TXT")
+mapfile -t SCENARIOS < <(awk '$1=="scenario"{print $2}' <<<"$PLAN_TXT")
+mapfile -t PERIOD_LIST < <(awk '$1=="period"{print $2}' <<<"$PLAN_TXT")
+if [[ -z "$PREFIX" || ${#SCENARIOS[@]} -eq 0 || ${#PERIOD_LIST[@]} -eq 0 ]]; then
+    echo "[fatal] no prefix, scenarios or periods read from $CONFIG"
     exit 2
 fi
-echo "[info] ${#TARGETS[@]} targets queued for case '$CASE'"
+echo "[info] prefix=$PREFIX  scenarios=${SCENARIOS[*]}  periods=${PERIOD_LIST[*]}"
 
-if [[ -n "${DRY_RUN:-}" ]]; then
+# --- one snakemake run per period ---
+# The overlay sets the period and the biomass potential year: overnight otherwise reads
+# biomass.year (2030) for every period, while myopic used the period itself.
+RC=0
+declare -A PERIOD_RC
+for P in "${PERIOD_LIST[@]}"; do
+    OVERLAY="$TMPDIR/run_all_${CASE}_${P}_${LSB_JOBID:-local}.yaml"
+    printf 'planning_horizons: [%s]\nbiomass:\n  year: %s\n' "$P" "$P" > "$OVERLAY"
+
+    TARGETS=()
+    for S in "${SCENARIOS[@]}"; do
+        TARGETS+=("resources/${PREFIX}/${S}/networks/composed_${P}.nc")
+    done
+    echo "=== period $P: ${#TARGETS[@]} targets, overlay $OVERLAY ==="
     printf '  %s\n' "${TARGETS[@]}"
-    pixi run snakemake --configfile "$CONFIG" -n -- "${TARGETS[@]}"
-    exit $?
-fi
 
-# --configfile FIRST (it has nargs='+', so anything after it gets slurped); a
-# leading '--' is swallowed by `pixi run`, so we rely on flag-ordering + a single
-# trailing '--' before the positional targets.
-pixi run snakemake \
-    --configfile "$CONFIG" \
-    --cores "$CORES" \
-    --resources mem_mb="$MEM_MB" \
-    --rerun-incomplete --keep-going --retries 1 \
-    -- "${TARGETS[@]}"
-rc=$?
+    # --configfile FIRST (it has nargs='+', so anything after it gets slurped); a
+    # leading '--' is swallowed by `pixi run`, so a single trailing '--' precedes the targets.
+    if [[ -n "${DRY_RUN:-}" ]]; then
+        pixi run snakemake --configfile "$CONFIG" "$OVERLAY" -n -- "${TARGETS[@]}"
+    else
+        pixi run snakemake \
+            --configfile "$CONFIG" "$OVERLAY" \
+            --cores "$CORES" \
+            --resources mem_mb="$MEM_MB" \
+            --rerun-incomplete --keep-going --retries 1 \
+            -- "${TARGETS[@]}"
+    fi
+    rc=$?
+    PERIOD_RC[$P]=$rc
+    [[ $rc -ne 0 ]] && RC=$rc
+    rm -f "$OVERLAY"
+done
 
 date
-echo "=== snakemake exit code: $rc ==="
-BUILT=0
-for t in "${TARGETS[@]}"; do [[ -s "$t" ]] && BUILT=$((BUILT + 1)); done
-echo "completed: $BUILT / ${#TARGETS[@]} target networks for case '$CASE'"
-exit $rc
+echo "=== exit code per period ==="
+for P in "${PERIOD_LIST[@]}"; do echo "  $P: ${PERIOD_RC[$P]}"; done
+if [[ -z "${DRY_RUN:-}" ]]; then
+    BUILT=0; TOTAL=0
+    for P in "${PERIOD_LIST[@]}"; do
+        for S in "${SCENARIOS[@]}"; do
+            TOTAL=$((TOTAL + 1))
+            [[ -s "resources/${PREFIX}/${S}/networks/composed_${P}.nc" ]] && BUILT=$((BUILT + 1))
+        done
+    done
+    echo "completed: $BUILT / $TOTAL composed networks for case '$CASE'"
+fi
+exit $RC
